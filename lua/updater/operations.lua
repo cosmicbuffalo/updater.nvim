@@ -428,6 +428,28 @@ function M.update_dotfiles_and_plugins(render_callback)
   }, render_callback)
 end
 
+-- Determine release status for versioned_releases_only mode.
+-- Sets current_release, latest_remote_release, releases_since_current, has_new_release and
+-- needs_update (which, in this mode, means "a newer release exists", not "behind origin/main").
+function M.check_release_status(callback)
+  Git.get_latest_release_for_ref("HEAD", function(current_release, _)
+    Status.state.current_release = current_release
+    -- Get all version tags to find releases since current
+    Git.get_version_tags(function(all_tags, _)
+      Status.state.latest_remote_release = all_tags[1]
+      -- Check if there are releases newer than current
+      Git.get_releases_since_tag(current_release, all_tags, function(releases_since, _)
+        Status.state.releases_since_current = releases_since
+        Status.state.has_new_release = #releases_since > 0
+        Status.state.needs_update = Status.state.has_new_release
+        if callback then
+          callback()
+        end
+      end)
+    end)
+  end)
+end
+
 function M.check_updates_silent(callback)
   local config = Config.get()
   if Status.state.debug_enabled then
@@ -441,21 +463,7 @@ function M.check_updates_silent(callback)
   -- For versioned_releases_only mode, check for new releases
   local function check_release_and_finish(finish_callback)
     if config.versioned_releases_only then
-      Git.get_latest_release_for_ref("HEAD", function(current_release, _)
-        Status.state.current_release = current_release
-        -- Get all version tags to find releases since current
-        Git.get_version_tags(function(all_tags, _)
-          local latest_release = all_tags[1]
-          Status.state.latest_remote_release = latest_release
-          -- Check if there are releases newer than current
-          Git.get_releases_since_tag(current_release, all_tags, function(releases_since, _)
-            Status.state.releases_since_current = releases_since
-            Status.state.has_new_release = #releases_since > 0
-            Status.state.needs_update = Status.state.has_new_release
-            finish_callback()
-          end)
-        end)
-      end)
+      M.check_release_status(finish_callback)
     else
       finish_callback()
     end

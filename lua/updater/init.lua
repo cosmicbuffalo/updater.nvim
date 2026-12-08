@@ -219,18 +219,30 @@ function M.check_updates()
       state.current_branch = status.branch
       state.ahead_count = status.ahead
       state.behind_count = status.behind
-      state.needs_update = status.behind > 0
       state.last_check_time = os.time()
 
-      Cache.update_after_check(config.repo_path, state, function()
-        if state.needs_update then
-          local message = Utils.generate_outdated_message(config, status)
-          vim.notify(message, vim.log.levels.WARN, { title = config.notify.outdated.title })
-        else
-          local message = Utils.generate_up_to_date_message(config, status)
-          vim.notify(message, vim.log.levels.INFO, { title = config.notify.up_to_date.title })
-        end
-      end)
+      local function notify_result()
+        Cache.update_after_check(config.repo_path, state, function()
+          if state.needs_update then
+            local message = config.versioned_releases_only and Utils.generate_release_outdated_message(config, state)
+              or Utils.generate_outdated_message(config, status)
+            vim.notify(message, vim.log.levels.WARN, { title = config.notify.outdated.title })
+          else
+            local message = config.versioned_releases_only and config.notify.up_to_date.message
+              or Utils.generate_up_to_date_message(config, status)
+            vim.notify(message, vim.log.levels.INFO, { title = config.notify.up_to_date.title })
+          end
+        end)
+      end
+
+      if config.versioned_releases_only then
+        -- In versioned mode, "needs update" means a newer release exists. Being behind
+        -- origin/main is expected (e.g. pinned to the latest tag with unreleased commits on main).
+        Operations.check_release_status(notify_result)
+      else
+        state.needs_update = status.behind > 0
+        notify_result()
+      end
     end)
   end)
 end

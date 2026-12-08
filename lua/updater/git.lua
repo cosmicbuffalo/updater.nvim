@@ -19,8 +19,14 @@ local function execute_command_async(cmd, timeout_key, callback)
         callback(nil, "Command execution timed out after " .. (timeout / 1000) .. " seconds")
       elseif obj.code ~= 0 then
         -- stderr is redirected to stdout, so check stdout for error message
-        local err_msg = obj.stdout or obj.stderr or "Command failed with exit code " .. obj.code
-        callback(nil, vim.trim(err_msg))
+        local err_msg = vim.trim(obj.stdout or "")
+        if err_msg == "" then
+          err_msg = vim.trim(obj.stderr or "")
+        end
+        if err_msg == "" then
+          err_msg = "Command failed with exit code " .. obj.code
+        end
+        callback(nil, err_msg)
       else
         callback(obj.stdout, nil)
       end
@@ -34,6 +40,8 @@ end
 --   callback (required): function(result, err) called on completion
 --   timeout_key (optional, default "default"): Key into config.timeouts
 --   operation_name (optional, default "Git operation"): Name for error messages
+--   trim (optional, default true): Trim surrounding whitespace from the output. Pass false when
+--     leading whitespace is significant (e.g. `git status --porcelain`, whose first column may be a space)
 function M.execute_command(cmd, opts)
   opts = opts or {}
   local config = Config.get()
@@ -52,7 +60,11 @@ function M.execute_command(cmd, opts)
       end
       callback(nil, err)
     else
-      callback(result and vim.trim(result), nil)
+      if opts.trim == false then
+        callback(result, nil)
+      else
+        callback(result and vim.trim(result), nil)
+      end
     end
   end)
 end
@@ -327,39 +339,72 @@ local function fetch_updates_async(callback)
   end)
 end
 
--- Execute update command (pull or merge)
--- For non-main branches, uses git stash to handle uncommitted changes
-local function execute_update_command(current_branch, has_uncommitted, callback)
+M.STASH_MESSAGE = "updater-auto-stash"
+
+-- Stash local changes, including untracked files.
+-- Calls back with (stashed, err). `stashed` is true only if a new stash entry was actually
+-- created: `git stash push` exits 0 with "No local changes to save" when there is nothing it
+-- can stash, and popping in that case would apply an unrelated, older stash entry.
+local function stash_local_changes(callback)
+  local cmd = "before=$(git rev-parse -q --verify refs/stash || true); "
+    .. "git stash push --include-untracked -m "
+    .. vim.fn.shellescape(M.STASH_MESSAGE)
+    .. " 2>&1 >/dev/null || exit 1; "
+    .. "after=$(git rev-parse -q --verify refs/stash || true); "
+    .. 'if [ "$before" != "$after" ]; then echo stashed; else echo nothing; fi'
+  M.execute_command(cmd, {
+    timeout_key = "status",
+    operation_name = "Git stash",
+    callback = function(result, err)
+      if err then
+        callback(false, err)
+        return
+      end
+      callback(result == "stashed", nil)
+    end,
+  })
+end
+
+-- Re-apply the stash created by stash_local_changes (no-op if nothing was stashed).
+-- On failure the stash entry is kept by git, and the user is told how to recover it.
+local function restore_stash(stashed, callback)
+  if not stashed then
+    callback(true, nil)
+    return
+  end
+  local config = Config.get()
+  M.execute_command("git stash pop", {
+    operation_name = "Git stash pop",
+    callback = function(_, err)
+      if err then
+        vim.notify(
+          "Could not re-apply your local changes automatically. They are saved in the stash as '"
+            .. M.STASH_MESSAGE
+            .. "'; run `git stash list` and `git stash pop` to recover them.\n"
+            .. err,
+          vim.log.levels.WARN,
+          { title = config.notify.error.title }
+        )
+      end
+      callback(err == nil, err)
+    end,
+  })
+end
+
+-- Execute update command (pull or merge). Local changes are stashed beforehand by the caller,
+-- so this always runs on a clean working tree and a rollback cannot discard user changes.
+local function execute_update_command(current_branch, callback)
   local config = Config.get()
   local repo_path = config.repo_path
   local cd_cmd = "cd " .. vim.fn.shellescape(repo_path) .. " && "
   local cmd, timeout_key
 
   if current_branch == config.main_branch then
-    local pull_flags = {}
-
-    if config.git and config.git.rebase then
-      table.insert(pull_flags, "--rebase")
-    end
-
-    if config.git and config.git.autostash then
-      table.insert(pull_flags, "--autostash")
-    end
-
-    local flags_str = #pull_flags > 0 and (" " .. table.concat(pull_flags, " ")) or ""
+    local flags_str = (config.git and config.git.rebase) and " --rebase" or ""
     cmd = "git pull" .. flags_str .. " origin " .. config.main_branch
     timeout_key = "pull"
   else
-    -- For non-main branches, stash changes before merge, then pop after
-    if has_uncommitted then
-      cmd = "git stash push -m 'updater-auto-stash' && "
-        .. "git merge origin/"
-        .. config.main_branch
-        .. " --no-edit && "
-        .. "git stash pop"
-    else
-      cmd = "git merge origin/" .. config.main_branch .. " --no-edit"
-    end
+    cmd = "git merge origin/" .. config.main_branch .. " --no-edit"
     timeout_key = "merge"
   end
 
@@ -368,73 +413,37 @@ local function execute_update_command(current_branch, has_uncommitted, callback)
   end)
 end
 
--- Check if result indicates a merge/rebase conflict or failure that needs rollback
-local function needs_rollback(result, err)
-  if err then
-    return true
-  end
-  if not result then
-    return true
-  end
-  -- Check for common conflict/failure patterns
-  local failure_patterns = {
-    "CONFLICT",
-    "Automatic merge failed",
-    "merge failed",
-    "could not apply",
-    "error:",
-    "fatal:",
-    "Cannot merge",
-    "Merge conflict",
-    "rebase failed",
-  }
-  for _, pattern in ipairs(failure_patterns) do
-    if result:match(pattern) then
-      return true
-    end
-  end
-  return false
-end
-
--- Handle update result and notify user
--- Returns: success, message, needs_rollback
+-- Handle update result and notify user.
+-- Success is determined by the command's exit status: git pull/merge exit non-zero on conflicts
+-- and failures. (Matching words like "error:" in successful output caused false rollbacks.)
+-- Returns: success, message
 local function handle_update_result(current_branch, result, err, timeout_key)
   local config = Config.get()
   if err then
     local error_msg
-    local rollback_needed = true
     if err:match("timed out") then
       error_msg = "Git " .. timeout_key .. " operation timed out"
       vim.notify(error_msg, vim.log.levels.ERROR, { title = config.notify.timeout.title })
+    elseif err:match("CONFLICT") then
+      error_msg = "Merge conflict detected. Your branch has been restored to its previous state."
+      vim.notify(error_msg, vim.log.levels.ERROR, { title = config.notify.error.title })
     else
-      error_msg = "Failed to update: " .. (err or "Unknown error")
+      error_msg = "Failed to update: " .. err
       vim.notify(error_msg, vim.log.levels.ERROR, { title = config.notify.error.title })
     end
-    return false, error_msg, rollback_needed
-  end
-
-  -- Check for conflict or failure patterns in result
-  if needs_rollback(result, nil) then
-    local error_msg = "Merge conflict or error detected. Rolling back to previous state."
-    if result and result:match("CONFLICT") then
-      error_msg = "Merge conflict detected. Your branch has been restored to its previous state."
-    end
-    vim.notify(error_msg, vim.log.levels.ERROR, { title = config.notify.error.title })
-    return false, error_msg, true
+    return false, error_msg
   end
 
   local success_msg
-  if result:match("Already up to date") then
+  if (result or ""):match("Already up to date") then
     success_msg = "Already up to date with origin/" .. config.main_branch
+  elseif current_branch == config.main_branch then
+    success_msg = "Successfully pulled changes from origin/" .. config.main_branch
   else
-    if current_branch == config.main_branch then
-      success_msg = "Successfully pulled changes from origin/" .. config.main_branch
-    else
-      success_msg = "Successfully merged origin/" .. config.main_branch .. " into " .. current_branch
-    end
+    success_msg = "Successfully merged origin/" .. config.main_branch .. " into " .. current_branch
   end
   vim.notify(success_msg, vim.log.levels.INFO, { title = config.notify.updated.title })
-  return true, success_msg, false
+  return true, success_msg
 end
 
 -- Update repo (fetch + pull/merge with rollback on failure)
@@ -461,6 +470,13 @@ function M.update_repo(callback)
           return
         end
 
+        -- With autostash disabled, refuse rather than risk a rollback over local changes
+        local autostash = not (config.git and config.git.autostash == false)
+        if has_uncommitted and current_branch == config.main_branch and not autostash then
+          callback(false, "Uncommitted changes exist. Commit or stash them, or enable git.autostash.")
+          return
+        end
+
         -- Step 3: Fetch updates
         fetch_updates_async(function(fetch_success, fetch_error)
           if not fetch_success then
@@ -468,30 +484,59 @@ function M.update_repo(callback)
             return
           end
 
-          -- Step 4: Execute update command
-          execute_update_command(current_branch, has_uncommitted, function(result, err, timeout_key)
-            -- Step 5: Handle result
-            local success, message, rollback_needed = handle_update_result(current_branch, result, err, timeout_key)
+          -- Step 4: Stash local changes so the update and any rollback run on a clean tree
+          local function with_stash(fn)
+            if not has_uncommitted then
+              fn(false)
+              return
+            end
+            stash_local_changes(function(stashed, stash_err)
+              if stash_err then
+                callback(false, "Failed to stash local changes: " .. stash_err)
+                return
+              end
+              fn(stashed)
+            end)
+          end
 
-            -- Step 6: Rollback if needed
-            if rollback_needed then
+          with_stash(function(stashed)
+            -- Step 5: Execute update command
+            execute_update_command(current_branch, function(result, err, timeout_key)
+              local success, message = handle_update_result(current_branch, result, err, timeout_key)
+
+              if success then
+                -- Step 6a: Re-apply local changes on top of the update
+                restore_stash(stashed, function()
+                  callback(true, message)
+                end)
+                return
+              end
+
+              -- Step 6b: Roll back, then re-apply local changes onto the restored state
               M.rollback_to_commit(saved_head, function(rollback_success, rollback_err)
                 if not rollback_success then
                   local full_error = message .. " Rollback also failed: " .. (rollback_err or "Unknown error")
+                  if stashed then
+                    full_error = full_error
+                      .. " Your local changes are saved in the stash as '"
+                      .. M.STASH_MESSAGE
+                      .. "'."
+                  end
                   vim.notify(full_error, vim.log.levels.ERROR, { title = config.notify.error.title })
                   callback(false, full_error)
-                else
+                  return
+                end
+
+                restore_stash(stashed, function()
                   vim.notify(
                     "Operation failed but your branch has been restored to its previous state.",
                     vim.log.levels.WARN,
                     { title = config.notify.error.title }
                   )
                   callback(false, message)
-                end
+                end)
               end)
-            else
-              callback(success, message)
-            end
+            end)
           end)
         end)
       end)
@@ -549,9 +594,11 @@ end
 function M.get_version_tags(callback)
   local config = Config.get()
   local pattern = config.version_tag_pattern or "v*"
-  -- Fetch tags first, then list them sorted by the commit date they point to
+  -- Fetch tags first, then list them sorted by the commit date they point to.
+  -- The last --sort key is primary; -v:refname breaks ties for tags created in the same second
+  -- (otherwise git falls back to ascending name order and an older tag can look "latest").
   M.execute_command(
-    "git fetch --tags --quiet && git tag -l " .. vim.fn.shellescape(pattern) .. " --sort=-creatordate",
+    "git fetch --tags --quiet && git tag -l " .. vim.fn.shellescape(pattern) .. " --sort=-v:refname --sort=-creatordate",
     {
       timeout_key = "status",
       operation_name = "Git tag list",
@@ -630,7 +677,7 @@ local function parse_status_files(status_output)
     return files
   end
 
-  for line in status_output:gmatch("[^\n]+") do
+  for line in status_output:gmatch("[^\r\n]+") do
     -- Porcelain format: XY filename (where XY is 2-char status)
     local filepath = line:match("^.. (.+)$")
     if filepath then
@@ -649,21 +696,29 @@ function M.has_uncommitted_changes(callback)
   M.execute_command("git status --porcelain", {
     timeout_key = "status",
     operation_name = "Git status",
+    -- Porcelain lines start with a two-char status that may begin with a space (" M file"),
+    -- so the output must not be trimmed or the first entry becomes unparseable.
+    trim = false,
     callback = function(result, err)
       if err then
         callback(nil, err)
         return
       end
 
-      local trimmed = result and vim.trim(result) or ""
-      if trimmed == "" then
+      if not result or vim.trim(result) == "" then
         -- No changes at all
         callback(false, nil)
         return
       end
 
       -- Parse the changed files
-      local changed_files = parse_status_files(trimmed)
+      local changed_files = parse_status_files(result)
+
+      if #changed_files == 0 then
+        -- Output was non-empty but nothing parsed; be conservative and block
+        callback(true, nil)
+        return
+      end
 
       -- Check if ALL changed files are lockfiles
       local non_lockfile_changes = {}
@@ -680,30 +735,23 @@ function M.has_uncommitted_changes(callback)
       if #non_lockfile_changes > 0 then
         -- There are non-lockfile changes, block the update
         callback(true, nil)
-      elseif #lockfile_changes > 0 then
-        -- Only lockfile changes - discard them and proceed
-        local checkout_cmd = "git checkout --"
-        for _, filepath in ipairs(lockfile_changes) do
-          checkout_cmd = checkout_cmd .. " " .. vim.fn.shellescape(filepath)
-        end
-
-        M.execute_command(checkout_cmd, {
-          timeout_key = "checkout",
-          operation_name = "Discard lockfile changes",
-          callback = function(_, checkout_err)
-            if checkout_err then
-              -- Failed to discard, treat as having changes
-              callback(true, nil)
-            else
-              -- Successfully discarded lockfile changes
-              callback(false, nil)
-            end
-          end,
-        })
-      else
-        -- No changes (shouldn't reach here, but handle it)
-        callback(false, nil)
+        return
       end
+
+      -- Only lockfile changes - discard them and proceed
+      local checkout_cmd = "git checkout --"
+      for _, filepath in ipairs(lockfile_changes) do
+        checkout_cmd = checkout_cmd .. " " .. vim.fn.shellescape(filepath)
+      end
+
+      M.execute_command(checkout_cmd, {
+        timeout_key = "checkout",
+        operation_name = "Discard lockfile changes",
+        callback = function(_, checkout_err)
+          -- If discarding failed, treat as having changes
+          callback(checkout_err ~= nil, nil)
+        end,
+      })
     end,
   })
 end

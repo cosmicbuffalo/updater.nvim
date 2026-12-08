@@ -1,6 +1,8 @@
 local M = {}
 
-local CACHE_VERSION = 1
+-- v2: needs_update in versioned_releases_only mode now means "newer release exists";
+-- bumping invalidates v1 caches that stored a branch-based value.
+local CACHE_VERSION = 2
 local CACHE_DIR_NAME = "updater.nvim"
 local CACHE_KEY_LENGTH = 16
 

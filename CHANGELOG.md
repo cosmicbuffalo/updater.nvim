@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Version switch safety check**: Uncommitted changes are now detected reliably before switching versions. Previously, the first changed file could be missed, which let a checkout run over local edits
+- **False update notifications in versioned releases mode**: `:UpdaterCheck`, the startup check, and periodic checks now report updates only when a newer release exists, not when `origin/main` has unreleased commits
+- **Stash handling on non-main branches**: Updates no longer pop an unrelated older stash when only untracked files are present, and local changes are restored after a failed merge
+- **Local changes lost on failed update**: A failed pull or merge no longer discards uncommitted changes during rollback. Success is now judged by git's exit status instead of matching words like `error:` in the output
+- **Release order tiebreak**: Tags created in the same second are now ordered by version instead of falling back to ascending name order
+
+### Changed
+- Updating `main` with uncommitted changes while `git.autostash = false` now refuses with a message instead of risking those changes
+
 ## [v2.0.0] - 2026-02-09
 
 ### Added
