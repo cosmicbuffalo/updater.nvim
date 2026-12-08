@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Prerelease ordering**: Numeric prerelease parts compare numerically (`rc10` > `rc9`)
 - **Branch membership check**: Now exact; `main` no longer matches `main-old`
 - **Wrong Neovim binary**: Plugin restore jobs now use the running Neovim (`v:progpath`) instead of the first `nvim` on `PATH`
+- **Releases missing when offline**: If fetching fails, the TUI now shows releases from local tags instead of none
+- **Slower refresh**: Opening or refreshing the TUI makes one network fetch instead of two
 
 ### Changed
 - Updating `main` with uncommitted changes while `git.autostash = false` now refuses with a message instead of risking those changes

@@ -368,3 +368,59 @@ describe("health GitHub API detection", function()
     assert.equals(detected, cached)
   end)
 end)
+
+describe("refresh in versioned_releases_only mode", function()
+  local repos
+  local Operations = require("updater.operations")
+
+  local function refresh_counting_fetches()
+    local orig_system = vim.system
+    local fetches = 0
+    vim.system = function(cmd, ...)
+      if type(cmd) == "table" and table.concat(cmd, " "):match("git fetch") then
+        fetches = fetches + 1
+      end
+      return orig_system(cmd, ...)
+    end
+    local ok, err = pcall(wait_result, Operations.refresh_silent)
+    vim.system = orig_system
+    assert(ok, err)
+    return fetches
+  end
+
+  before_each(function()
+    repos = setup_repos()
+    Config._reset(make_config(repos.work, { versioned_releases_only = true }))
+    sh(repos.work, "git tag v1.0.0 && git push -q origin v1.0.0")
+    write(repos.other .. "/feature.lua", "feature\n")
+    sh(repos.other, "git pull -q && git add . && git commit -qm feature && git tag v1.1.0")
+    sh(repos.other, "git push -q origin main v1.1.0")
+    sh(repos.work, "git checkout -q v1.0.0")
+    Status.state.latest_remote_release = nil
+    Status.state.current_release = nil
+  end)
+
+  after_each(function()
+    Config._reset(nil)
+    test_helpers.cleanup_temp_dir(repos.root)
+  end)
+
+  it("fetches once and sees newly pushed release tags", function()
+    local fetches = refresh_counting_fetches()
+    assert.equals(1, fetches)
+    assert.equals("v1.0.0", Status.state.current_release)
+    assert.equals("v1.1.0", Status.state.latest_remote_release)
+    assert.is_true(Status.state.has_new_release)
+  end)
+
+  it("still builds release info from local tags when the fetch fails", function()
+    sh(repos.work, "git remote set-url origin " .. vim.fn.shellescape(repos.root .. "/missing.git"))
+    local capture = test_helpers.capture_notifications()
+    local ok, err = pcall(refresh_counting_fetches)
+    capture.restore()
+    assert(ok, err)
+    assert.equals("v1.0.0", Status.state.current_release)
+    assert.equals("v1.0.0", Status.state.latest_remote_release)
+    assert.is_false(Status.state.needs_update)
+  end)
+end)

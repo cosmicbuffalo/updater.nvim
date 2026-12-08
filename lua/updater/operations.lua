@@ -92,17 +92,22 @@ local function refresh_step_3_get_remote_commits(config, callback)
   end)
 end
 
-local function refresh_step_2_repo_status(config, callback)
+-- Step 2 fetches (including tags), so it runs before release info, which then lists tags locally
+-- instead of fetching a second time. On fetch failure (e.g. offline) release info is still built
+-- from local tags.
+local function refresh_step_2_repo_status(config, refresh_release_info, callback)
   Git.get_repo_status(function(status)
     if status.error then
-      Status.state.needs_update = false
-      Status.state.has_plugin_updates = false
-      Status.state.has_plugins_behind = false
-      Status.state.has_plugins_ahead = false
-      Status.state.last_check_time = os.time()
-      if callback then
-        callback()
-      end
+      refresh_release_info(config, function()
+        Status.state.needs_update = false
+        Status.state.has_plugin_updates = false
+        Status.state.has_plugins_behind = false
+        Status.state.has_plugins_ahead = false
+        Status.state.last_check_time = os.time()
+        if callback then
+          callback()
+        end
+      end)
       return
     end
 
@@ -110,7 +115,10 @@ local function refresh_step_2_repo_status(config, callback)
     Status.state.ahead_count = status.ahead
     Status.state.behind_count = status.behind
 
-    refresh_step_3_get_remote_commits(config, callback)
+    -- Step 2.5: Release info (needed by step 3 for needs_update in versioned mode)
+    refresh_release_info(config, function()
+      refresh_step_3_get_remote_commits(config, callback)
+    end)
   end)
 end
 
@@ -200,7 +208,7 @@ local function refresh_release_info(config, callback)
               end
             end)
           end)
-        end)
+        end, { fetch = false })
       end)
     end)
   end)
@@ -226,10 +234,8 @@ local function start_refresh_logic(config, callback)
 
       -- Step 1.5: Set current tag
       Version.set_current_tag(function()
-        -- Step 1.6: Fetch release information
-        refresh_release_info(config, function()
-          refresh_step_2_repo_status(config, callback)
-        end)
+        -- Step 2: Fetch and get repo status, then release information
+        refresh_step_2_repo_status(config, refresh_release_info, callback)
       end)
     end)
   end)
