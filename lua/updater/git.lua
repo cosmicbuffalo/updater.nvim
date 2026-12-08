@@ -244,7 +244,9 @@ end
 
 function M.get_repo_status(callback)
   local config = Config.get()
-  M.execute_command("git fetch", {
+  -- --tags also fetches tags not reachable from fetched branches, so release checks that follow
+  -- can list tags without a second network round-trip (see get_version_tags opts.fetch).
+  M.execute_command("git fetch --tags", {
     timeout_key = "fetch",
     operation_name = "Git fetch operation",
     callback = function(_, fetch_err)
@@ -596,14 +598,19 @@ function M.get_validation_status(path)
 end
 
 -- Get list of version tags sorted by commit timestamp (newest first)
-function M.get_version_tags(callback)
+-- opts.fetch (default true): run `git fetch --tags` first. Pass false when tags were just fetched.
+function M.get_version_tags(callback, opts)
   local config = Config.get()
   local pattern = config.version_tag_pattern or "v*"
+  local fetch = not (opts and opts.fetch == false)
   -- Fetch tags first, then list them sorted by the commit date they point to.
   -- The last --sort key is primary; -v:refname breaks ties for tags created in the same second
   -- (otherwise git falls back to ascending name order and an older tag can look "latest").
   M.execute_command(
-    "git fetch --tags --quiet && git tag -l " .. vim.fn.shellescape(pattern) .. " --sort=-v:refname --sort=-creatordate",
+    (fetch and "git fetch --tags --quiet && " or "")
+      .. "git tag -l "
+      .. vim.fn.shellescape(pattern)
+      .. " --sort=-v:refname --sort=-creatordate",
     {
       timeout_key = "status",
       operation_name = "Git tag list",

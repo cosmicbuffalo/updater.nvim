@@ -244,6 +244,31 @@ describe("update safety", function()
       assert.is_false(Status.state.needs_update)
     end)
 
+    it("uses a constant number of processes regardless of how many releases are newer", function()
+      sh(repos.other, "git pull -q")
+      for i = 1, 15 do
+        write(repos.other .. "/f.lua", tostring(i))
+        sh(repos.other, "git add . && git commit -qm c" .. i .. " && git tag v1." .. i .. ".1")
+      end
+      sh(repos.other, "git push -q origin main --tags")
+      sh(repos.work, "git checkout -q v1.0.0")
+
+      local orig_system = vim.system
+      local spawns = 0
+      vim.system = function(...)
+        spawns = spawns + 1
+        return orig_system(...)
+      end
+      local ok, n = pcall(run_check)
+      vim.system = orig_system
+      assert(ok, n)
+
+      assert.equals(vim.log.levels.WARN, n.level)
+      -- repo validation, fetch, branch, ahead/behind, describe, tag list. Previously one extra
+      -- `git log` per newer release, plus a second network fetch.
+      assert.is_true(spawns <= 6, "spawned " .. spawns .. " processes")
+    end)
+
     it("reports a newer release when one exists", function()
       write(repos.other .. "/feature.lua", "feature\n")
       sh(repos.other, "git pull -q && git add . && git commit -qm feature && git tag v1.1.0")

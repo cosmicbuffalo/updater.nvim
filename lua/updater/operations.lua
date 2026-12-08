@@ -429,24 +429,32 @@ function M.update_dotfiles_and_plugins(render_callback)
 end
 
 -- Determine release status for versioned_releases_only mode.
--- Sets current_release, latest_remote_release, releases_since_current, has_new_release and
--- needs_update (which, in this mode, means "a newer release exists", not "behind origin/main").
+-- Sets current_release, latest_remote_release, has_new_release and needs_update (which, in this
+-- mode, means "a newer release exists", not "behind origin/main").
+-- Only counts newer tags from the (newest-first) tag list; it deliberately does not fetch per-release
+-- commit info (one git process per release) since checks only need the count. The TUI refresh
+-- populates releases_since_current with full details when it renders.
+-- Callers must run Git.get_repo_status first: it fetches tags, so this lists them without refetching.
 function M.check_release_status(callback)
   Git.get_latest_release_for_ref("HEAD", function(current_release, _)
     Status.state.current_release = current_release
-    -- Get all version tags to find releases since current
     Git.get_version_tags(function(all_tags, _)
       Status.state.latest_remote_release = all_tags[1]
-      -- Check if there are releases newer than current
-      Git.get_releases_since_tag(current_release, all_tags, function(releases_since, _)
-        Status.state.releases_since_current = releases_since
-        Status.state.has_new_release = #releases_since > 0
-        Status.state.needs_update = Status.state.has_new_release
-        if callback then
-          callback()
+      local newer_count = 0
+      if current_release then
+        for _, tag in ipairs(all_tags) do
+          if tag == current_release then
+            break
+          end
+          newer_count = newer_count + 1
         end
-      end)
-    end)
+      end
+      Status.state.has_new_release = newer_count > 0
+      Status.state.needs_update = Status.state.has_new_release
+      if callback then
+        callback()
+      end
+    end, { fetch = false })
   end)
 end
 
