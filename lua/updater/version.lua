@@ -98,7 +98,7 @@ end)
 
   -- Run headless Neovim with the user's config
   local handle = vim.fn.jobstart({
-    "nvim",
+    vim.v.progpath,
     "--headless",
     "-c",
     "luafile " .. script_path,

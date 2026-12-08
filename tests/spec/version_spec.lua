@@ -82,6 +82,13 @@ describe("version comparison", function()
         assert.equals(1, Git.compare_version_tags("v1.0.0-beta", "v1.0.0-alpha"))
       end)
 
+      it("should compare numeric prerelease parts numerically", function()
+        assert.equals(1, Git.compare_version_tags("v1.0.0-rc10", "v1.0.0-rc9"))
+        assert.equals(-1, Git.compare_version_tags("v1.0.0-rc9", "v1.0.0-rc10"))
+        assert.equals(1, Git.compare_version_tags("v1.0.0-beta.11", "v1.0.0-beta.2"))
+        assert.equals(1, Git.compare_version_tags("v1.0.0-rc.1", "v1.0.0-rc"))
+      end)
+
       it("should return 0 for equal prereleases", function()
         assert.equals(0, Git.compare_version_tags("v1.0.0-pre", "v1.0.0-pre"))
         assert.equals(0, Git.compare_version_tags("v1.0.0-alpha1", "v1.0.0-alpha1"))

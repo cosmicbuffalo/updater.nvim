@@ -5,6 +5,7 @@ local Status = require("updater.status")
 local Spinner = require("updater.spinner")
 local Constants = require("updater.constants")
 local Cache = require("updater.cache")
+local Utils = require("updater.utils")
 local M = {}
 
 -- Skip periodic checks when pinned to a version
@@ -32,7 +33,9 @@ local function periodic_check()
 
       if has_updates then
         local message = config.notify.outdated.message
-        if Status.state.ahead_count > 0 then
+        if config.versioned_releases_only then
+          message = Utils.generate_release_outdated_message(config, Status.state)
+        elseif Status.state.ahead_count > 0 then
           message = "Your branch is ahead by "
             .. Status.state.ahead_count
             .. " commit(s) and behind by "

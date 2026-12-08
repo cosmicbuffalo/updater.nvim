@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Version switch safety check**: Uncommitted changes are now detected reliably before switching versions. Previously, the first changed file could be missed, which let a checkout run over local edits
+- **False update notifications in versioned releases mode**: `:UpdaterCheck`, the startup check, and periodic checks now report updates only when a newer release exists, not when `origin/main` has unreleased commits
+- **Stash handling on non-main branches**: Updates no longer pop an unrelated older stash when only untracked files are present, and local changes are restored after a failed merge
+- **Local changes lost on failed update**: A failed pull or merge no longer discards uncommitted changes during rollback. Success is now judged by git's exit status instead of matching words like `error:` in the output
+- **Release order tiebreak**: Tags created in the same second are now ordered by version instead of falling back to ascending name order
+- **UI freeze**: Checking GitHub auth (`gh auth status`) no longer blocks the editor during refresh and rendering
+- **Current tag highlight**: The current tag in the TUI header is now highlighted (it never matched tags containing dots)
+- **`|` in commit subjects and release notes**: Commit subjects and tag messages containing `|` (e.g. markdown tables) are now parsed correctly
+- **Missing GitHub release data**: Up to 100 releases are fetched from the GitHub API instead of the default 30
+- **Prerelease ordering**: Numeric prerelease parts compare numerically (`rc10` > `rc9`)
+- **Branch membership check**: Now exact; `main` no longer matches `main-old`
+- **Wrong Neovim binary**: Plugin restore jobs now use the running Neovim (`v:progpath`) instead of the first `nvim` on `PATH`
+- **Releases missing when offline**: If fetching fails, the TUI now shows releases from local tags instead of none
+- **Slower refresh**: Opening or refreshing the TUI makes one network fetch instead of two
+
+### Changed
+- Updating `main` with uncommitted changes while `git.autostash = false` now refuses with a message instead of risking those changes
+- Replaced deprecated Neovim APIs (`nvim_buf_set_option`, `nvim_win_set_option`, `nvim_buf_add_highlight`)
+
+### Deprecated
+- `timeout_utility` is ignored (timeouts are enforced by `vim.system`). The `timeout` command health check was removed
+
 ## [v2.0.0] - 2026-02-09
 
 ### Added

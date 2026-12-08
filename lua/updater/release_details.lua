@@ -273,7 +273,8 @@ function M.generate_detail_lines(tag, indent, commit_hash, commit_message, commi
   end
 
   -- Always show status (with hint if no GitHub release data and not authenticated)
-  if status_value == "tag" and Health.get_github_api_method() ~= "gh" then
+  local api_method, api_method_known = Health.get_github_api_method()
+  if status_value == "tag" and api_method_known and api_method ~= "gh" then
     add_line("status", status_value .. " (authenticate with gh cli to see release metadata)")
   else
     add_line("status", status_value)

@@ -67,82 +67,87 @@ function M.fetch_releases(callback)
       return
     end
 
-    -- Determine which API method to use
-    local api_method = Health.get_github_api_method()
+    -- Determine which API method to use (detected asynchronously)
+    Health.detect_github_api_method(function(api_method)
+      M._fetch_with_method(api_method, owner, repo, now, callback)
+    end)
+  end)
+end
 
-    if not api_method then
-      -- No API method available, skip GitHub release fetching
-      callback({}, "No GitHub API method available (install gh CLI or curl)")
-      return
-    end
+-- Fetch releases with an already-detected API method ("gh" | "curl" | nil)
+function M._fetch_with_method(api_method, owner, repo, now, callback)
+  if not api_method then
+    -- No API method available, skip GitHub release fetching
+    callback({}, "No GitHub API method available (install gh CLI or curl)")
+    return
+  end
 
-    -- Build the command based on available method
-    local cmd
-    if api_method == "gh" then
-      -- Use gh CLI (works with private repos)
-      local api_path = string.format("repos/%s/%s/releases", owner, repo)
-      cmd = string.format("gh api %s 2>/dev/null", vim.fn.shellescape(api_path))
-    else
-      -- Use curl (works with public repos only)
-      local api_url = string.format("https://api.github.com/repos/%s/%s/releases", owner, repo)
-      cmd =
-        string.format("curl -s -H 'Accept: application/vnd.github.v3+json' %s 2>/dev/null", vim.fn.shellescape(api_url))
-    end
+  -- Build the command based on available method
+  local cmd
+  if api_method == "gh" then
+    -- Use gh CLI (works with private repos)
+    local api_path = string.format("repos/%s/%s/releases?per_page=100", owner, repo)
+    cmd = string.format("gh api %s 2>/dev/null", vim.fn.shellescape(api_path))
+  else
+    -- Use curl (works with public repos only)
+    local api_url = string.format("https://api.github.com/repos/%s/%s/releases?per_page=100", owner, repo)
+    cmd =
+      string.format("curl -s -H 'Accept: application/vnd.github.v3+json' %s 2>/dev/null", vim.fn.shellescape(api_url))
+  end
 
-    vim.system({ "bash", "-c", cmd }, {
-      text = true,
-      timeout = 10000, -- 10 second timeout
-    }, function(obj)
-      vim.schedule(function()
-        if obj.code ~= 0 then
-          -- API call failed - silently fail, GitHub data is optional
-          callback({}, "GitHub API request failed")
-          return
+  vim.system({ "bash", "-c", cmd }, {
+    text = true,
+    timeout = 10000, -- 10 second timeout
+  }, function(obj)
+    vim.schedule(function()
+      if obj.code ~= 0 then
+        -- API call failed - silently fail, GitHub data is optional
+        callback({}, "GitHub API request failed")
+        return
+      end
+
+      local json_str = obj.stdout
+      if not json_str or json_str == "" then
+        callback({}, "Empty response from GitHub API")
+        return
+      end
+
+      -- Parse JSON
+      local ok, releases = pcall(vim.json.decode, json_str)
+      if not ok or type(releases) ~= "table" then
+        callback({}, "Failed to parse GitHub API response")
+        return
+      end
+
+      -- Check for API error response (e.g., 404 for private repo with curl)
+      if releases.message then
+        -- This happens when using curl on a private repo - silently fail
+        callback({}, "GitHub API error: " .. releases.message)
+        return
+      end
+
+      -- Build map of tag -> release data
+      local releases_map = {}
+      for _, release in ipairs(releases) do
+        if release.tag_name then
+          releases_map[release.tag_name] = {
+            tag = release.tag_name,
+            name = release.name, -- Release title
+            body = release.body, -- Release notes/description
+            prerelease = release.prerelease or false,
+            draft = release.draft or false,
+            html_url = release.html_url,
+            published_at = release.published_at,
+            author = release.author and release.author.login or nil,
+          }
         end
+      end
 
-        local json_str = obj.stdout
-        if not json_str or json_str == "" then
-          callback({}, "Empty response from GitHub API")
-          return
-        end
+      -- Update cache
+      releases_cache.data = releases_map
+      releases_cache.last_fetch = now
 
-        -- Parse JSON
-        local ok, releases = pcall(vim.json.decode, json_str)
-        if not ok or type(releases) ~= "table" then
-          callback({}, "Failed to parse GitHub API response")
-          return
-        end
-
-        -- Check for API error response (e.g., 404 for private repo with curl)
-        if releases.message then
-          -- This happens when using curl on a private repo - silently fail
-          callback({}, "GitHub API error: " .. releases.message)
-          return
-        end
-
-        -- Build map of tag -> release data
-        local releases_map = {}
-        for _, release in ipairs(releases) do
-          if release.tag_name then
-            releases_map[release.tag_name] = {
-              tag = release.tag_name,
-              name = release.name, -- Release title
-              body = release.body, -- Release notes/description
-              prerelease = release.prerelease or false,
-              draft = release.draft or false,
-              html_url = release.html_url,
-              published_at = release.published_at,
-              author = release.author and release.author.login or nil,
-            }
-          end
-        end
-
-        -- Update cache
-        releases_cache.data = releases_map
-        releases_cache.last_fetch = now
-
-        callback(releases_map, nil)
-      end)
+      callback(releases_map, nil)
     end)
   end)
 end

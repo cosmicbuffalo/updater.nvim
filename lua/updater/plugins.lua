@@ -272,7 +272,9 @@ function M.install_plugin_updates(render_callback)
   -- Use vim.system for async execution
   local cmd = "cd "
     .. vim.fn.shellescape(config.repo_path)
-    .. " && nvim --headless +'lua require(\"lazy\").restore({wait=true})' +qa"
+    .. " && "
+    .. vim.fn.shellescape(vim.v.progpath)
+    .. " --headless +'lua require(\"lazy\").restore({wait=true})' +qa"
 
   vim.system({ "bash", "-c", cmd }, { text = true }, function(obj)
     vim.schedule(function()

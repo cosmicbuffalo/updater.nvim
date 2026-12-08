@@ -27,6 +27,19 @@ function M.generate_outdated_message(config, status)
   end
 end
 
+-- Messages for versioned_releases_only mode, based on release state rather than commit counts
+function M.generate_release_outdated_message(config, state)
+  local latest = state.latest_remote_release or "unknown"
+  local current = state.current_release or "none"
+  return "New release "
+    .. latest
+    .. " available (current: "
+    .. current
+    .. "). Press "
+    .. config.keymap.open
+    .. " to open the updater."
+end
+
 function M.generate_up_to_date_message(config, status)
   if status.ahead > 0 then
     return "Your branch is up to date! (but ahead by " .. status.ahead .. " commits)."

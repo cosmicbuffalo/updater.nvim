@@ -14,7 +14,7 @@ function M.create_window(config)
   Status.state.window_width = width
 
   Status.state.buffer = vim.api.nvim_create_buf(false, true)
-  vim.api.nvim_buf_set_option(Status.state.buffer, "bufhidden", "wipe")
+  vim.bo[Status.state.buffer].bufhidden = "wipe"
 
   local buf_opts = {
     style = "minimal",
@@ -30,11 +30,11 @@ function M.create_window(config)
 
   Status.state.window = vim.api.nvim_open_win(Status.state.buffer, true, buf_opts)
 
-  vim.api.nvim_win_set_option(Status.state.window, "winblend", Constants.WINDOW_BLEND)
-  vim.api.nvim_win_set_option(Status.state.window, "cursorline", true)
+  vim.wo[Status.state.window].winblend = Constants.WINDOW_BLEND
+  vim.wo[Status.state.window].cursorline = true
 
-  vim.api.nvim_buf_set_option(Status.state.buffer, "modifiable", false)
-  vim.api.nvim_buf_set_option(Status.state.buffer, "filetype", "dotfiles-updater")
+  vim.bo[Status.state.buffer].modifiable = false
+  vim.bo[Status.state.buffer].filetype = "dotfiles-updater"
 
   Status.state.is_open = true
 end
@@ -309,7 +309,7 @@ function M.render(config, opts)
     return
   end
 
-  vim.api.nvim_buf_set_option(Status.state.buffer, "modifiable", true)
+  vim.bo[Status.state.buffer].modifiable = true
   vim.api.nvim_buf_set_lines(Status.state.buffer, 0, -1, false, {})
 
   local lines
@@ -319,7 +319,7 @@ function M.render(config, opts)
     lines = render_commit_mode(config)
   end
 
-  vim.api.nvim_buf_set_option(Status.state.buffer, "modifiable", false)
+  vim.bo[Status.state.buffer].modifiable = false
   vim.api.nvim_win_set_height(Status.state.window, math.min(#lines + 1, Constants.MAX_WINDOW_HEIGHT_LINES))
 
   -- Position cursor in versioned_releases_only mode
@@ -359,7 +359,7 @@ function M.render_loading_state(config)
     return
   end
 
-  vim.api.nvim_buf_set_option(Status.state.buffer, "modifiable", true)
+  vim.bo[Status.state.buffer].modifiable = true
   vim.api.nvim_buf_set_lines(Status.state.buffer, 0, -1, false, {})
 
   local lines = UI.generate_loading_state(Status.state, config)
@@ -367,7 +367,7 @@ function M.render_loading_state(config)
 
   UI.apply_loading_state_highlighting(Status.state, config)
 
-  vim.api.nvim_buf_set_option(Status.state.buffer, "modifiable", false)
+  vim.bo[Status.state.buffer].modifiable = false
   vim.api.nvim_win_set_height(Status.state.window, math.min(#lines + 1, Constants.MAX_WINDOW_HEIGHT_LINES))
 end
 

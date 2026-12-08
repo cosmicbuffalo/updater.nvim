@@ -92,17 +92,22 @@ local function refresh_step_3_get_remote_commits(config, callback)
   end)
 end
 
-local function refresh_step_2_repo_status(config, callback)
+-- Step 2 fetches (including tags), so it runs before release info, which then lists tags locally
+-- instead of fetching a second time. On fetch failure (e.g. offline) release info is still built
+-- from local tags.
+local function refresh_step_2_repo_status(config, refresh_release_info, callback)
   Git.get_repo_status(function(status)
     if status.error then
-      Status.state.needs_update = false
-      Status.state.has_plugin_updates = false
-      Status.state.has_plugins_behind = false
-      Status.state.has_plugins_ahead = false
-      Status.state.last_check_time = os.time()
-      if callback then
-        callback()
-      end
+      refresh_release_info(config, function()
+        Status.state.needs_update = false
+        Status.state.has_plugin_updates = false
+        Status.state.has_plugins_behind = false
+        Status.state.has_plugins_ahead = false
+        Status.state.last_check_time = os.time()
+        if callback then
+          callback()
+        end
+      end)
       return
     end
 
@@ -110,7 +115,10 @@ local function refresh_step_2_repo_status(config, callback)
     Status.state.ahead_count = status.ahead
     Status.state.behind_count = status.behind
 
-    refresh_step_3_get_remote_commits(config, callback)
+    -- Step 2.5: Release info (needed by step 3 for needs_update in versioned mode)
+    refresh_release_info(config, function()
+      refresh_step_3_get_remote_commits(config, callback)
+    end)
   end)
 end
 
@@ -200,7 +208,7 @@ local function refresh_release_info(config, callback)
               end
             end)
           end)
-        end)
+        end, { fetch = false })
       end)
     end)
   end)
@@ -226,10 +234,8 @@ local function start_refresh_logic(config, callback)
 
       -- Step 1.5: Set current tag
       Version.set_current_tag(function()
-        -- Step 1.6: Fetch release information
-        refresh_release_info(config, function()
-          refresh_step_2_repo_status(config, callback)
-        end)
+        -- Step 2: Fetch and get repo status, then release information
+        refresh_step_2_repo_status(config, refresh_release_info, callback)
       end)
     end)
   end)
@@ -428,6 +434,36 @@ function M.update_dotfiles_and_plugins(render_callback)
   }, render_callback)
 end
 
+-- Determine release status for versioned_releases_only mode.
+-- Sets current_release, latest_remote_release, has_new_release and needs_update (which, in this
+-- mode, means "a newer release exists", not "behind origin/main").
+-- Only counts newer tags from the (newest-first) tag list; it deliberately does not fetch per-release
+-- commit info (one git process per release) since checks only need the count. The TUI refresh
+-- populates releases_since_current with full details when it renders.
+-- Callers must run Git.get_repo_status first: it fetches tags, so this lists them without refetching.
+function M.check_release_status(callback)
+  Git.get_latest_release_for_ref("HEAD", function(current_release, _)
+    Status.state.current_release = current_release
+    Git.get_version_tags(function(all_tags, _)
+      Status.state.latest_remote_release = all_tags[1]
+      local newer_count = 0
+      if current_release then
+        for _, tag in ipairs(all_tags) do
+          if tag == current_release then
+            break
+          end
+          newer_count = newer_count + 1
+        end
+      end
+      Status.state.has_new_release = newer_count > 0
+      Status.state.needs_update = Status.state.has_new_release
+      if callback then
+        callback()
+      end
+    end, { fetch = false })
+  end)
+end
+
 function M.check_updates_silent(callback)
   local config = Config.get()
   if Status.state.debug_enabled then
@@ -441,21 +477,7 @@ function M.check_updates_silent(callback)
   -- For versioned_releases_only mode, check for new releases
   local function check_release_and_finish(finish_callback)
     if config.versioned_releases_only then
-      Git.get_latest_release_for_ref("HEAD", function(current_release, _)
-        Status.state.current_release = current_release
-        -- Get all version tags to find releases since current
-        Git.get_version_tags(function(all_tags, _)
-          local latest_release = all_tags[1]
-          Status.state.latest_remote_release = latest_release
-          -- Check if there are releases newer than current
-          Git.get_releases_since_tag(current_release, all_tags, function(releases_since, _)
-            Status.state.releases_since_current = releases_since
-            Status.state.has_new_release = #releases_since > 0
-            Status.state.needs_update = Status.state.has_new_release
-            finish_callback()
-          end)
-        end)
-      end)
+      M.check_release_status(finish_callback)
     else
       finish_callback()
     end
