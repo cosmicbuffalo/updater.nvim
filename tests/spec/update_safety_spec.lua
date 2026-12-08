@@ -49,7 +49,7 @@ end
 -- Creates <root>/origin.git (bare), <root>/work (the "dotfiles" clone) and <root>/other (a second
 -- clone used to push upstream changes). Returns paths.
 local function setup_repos()
-  local root = test_helpers.create_temp_dir()
+  local root = _G.test_helpers.create_temp_dir()
   local origin = root .. "/origin.git"
   local work = root .. "/work"
   local other = root .. "/other"
@@ -70,7 +70,7 @@ local function wait_result(fn)
     result = { ... }
   end)
   assert(
-    test_helpers.wait_for(function()
+    _G.test_helpers.wait_for(function()
       return result ~= nil
     end, 15000),
     "timed out waiting for async result"
@@ -85,13 +85,13 @@ describe("update safety", function()
     repos = setup_repos()
     Config._reset(make_config(repos.work))
     Git.clear_validation_cache()
-    notify_capture = test_helpers.capture_notifications()
+    notify_capture = _G.test_helpers.capture_notifications()
   end)
 
   after_each(function()
     notify_capture.restore()
     Config._reset(nil)
-    test_helpers.cleanup_temp_dir(repos.root)
+    _G.test_helpers.cleanup_temp_dir(repos.root)
   end)
 
   describe("has_uncommitted_changes", function()
@@ -220,7 +220,7 @@ describe("update safety", function()
       end
       Updater.check_updates()
       assert(
-        test_helpers.wait_for(function()
+        _G.test_helpers.wait_for(function()
           return #notify_capture.notifications > 0
         end, 15000),
         "no notification"
@@ -293,7 +293,7 @@ describe("git output parsing and helpers", function()
 
   after_each(function()
     Config._reset(nil)
-    test_helpers.cleanup_temp_dir(repos.root)
+    _G.test_helpers.cleanup_temp_dir(repos.root)
   end)
 
   it("parses commit subjects containing '|'", function()
@@ -402,7 +402,7 @@ describe("refresh in versioned_releases_only mode", function()
 
   after_each(function()
     Config._reset(nil)
-    test_helpers.cleanup_temp_dir(repos.root)
+    _G.test_helpers.cleanup_temp_dir(repos.root)
   end)
 
   it("fetches once and sees newly pushed release tags", function()
@@ -415,7 +415,7 @@ describe("refresh in versioned_releases_only mode", function()
 
   it("still builds release info from local tags when the fetch fails", function()
     sh(repos.work, "git remote set-url origin " .. vim.fn.shellescape(repos.root .. "/missing.git"))
-    local capture = test_helpers.capture_notifications()
+    local capture = _G.test_helpers.capture_notifications()
     local ok, err = pcall(refresh_counting_fetches)
     capture.restore()
     assert(ok, err)
