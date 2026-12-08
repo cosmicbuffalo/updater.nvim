@@ -9,6 +9,8 @@ function M.get()
   return current_config
 end
 
+-- DEPRECATED: timeout_utility is ignored (vim.system enforces timeouts). Still validated so
+-- existing configs keep loading.
 local function validate_timeout_utility(cfg)
   local errors = {}
   if cfg.timeout_utility and type(cfg.timeout_utility) ~= "string" then
@@ -153,7 +155,6 @@ end
 function M.setup_config(opts)
   local default_config = {
     repo_path = vim.fn.stdpath("config"),
-    timeout_utility = "timeout",
     title = "Neovim Dotfiles Updater",
     log_count = 15,
     main_branch = "main",

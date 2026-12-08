@@ -25,41 +25,74 @@ local api_method_cache = {
   method = nil, -- "gh" | "curl" | "none" | nil (nil = not checked yet)
   checked_at = 0,
   ttl = 300, -- 5 minutes
+  pending = nil, -- list of callbacks waiting on an in-flight detection
 }
 
--- Get the best available GitHub API method
--- Returns: "gh" | "curl" | nil
-function M.get_github_api_method()
-  local now = os.time()
+local function cache_is_fresh()
+  return api_method_cache.method ~= nil and (os.time() - api_method_cache.checked_at) < api_method_cache.ttl
+end
 
-  -- Return cached result if still valid
-  if api_method_cache.method ~= nil and (now - api_method_cache.checked_at) < api_method_cache.ttl then
-    -- Translate "none" sentinel back to nil
-    if api_method_cache.method == "none" then
-      return nil
+local function from_sentinel(method)
+  if method == "none" then
+    return nil
+  end
+  return method
+end
+
+-- Detect the best available GitHub API method without blocking the editor.
+-- `gh auth status` can make a network round-trip, so it runs via vim.system.
+-- callback(method) where method is "gh" | "curl" | nil
+function M.detect_github_api_method(callback)
+  if cache_is_fresh() then
+    callback(from_sentinel(api_method_cache.method))
+    return
+  end
+
+  -- Coalesce concurrent detections into one gh invocation
+  if api_method_cache.pending then
+    table.insert(api_method_cache.pending, callback)
+    return
+  end
+  api_method_cache.pending = { callback }
+
+  local function finish(method)
+    api_method_cache.method = method
+    api_method_cache.checked_at = os.time()
+    local waiters = api_method_cache.pending or {}
+    api_method_cache.pending = nil
+    for _, cb in ipairs(waiters) do
+      cb(from_sentinel(method))
     end
-    return api_method_cache.method
   end
 
-  -- Check gh CLI first (works with private repos)
-  local gh_ok, _ = check_gh_auth()
-  if gh_ok then
-    api_method_cache.method = "gh"
-    api_method_cache.checked_at = now
-    return "gh"
+  local function fallback()
+    finish(vim.fn.executable("curl") == 1 and "curl" or "none")
   end
 
-  -- Fall back to curl (works with public repos only)
-  if vim.fn.executable("curl") == 1 then
-    api_method_cache.method = "curl"
-    api_method_cache.checked_at = now
-    return "curl"
+  if vim.fn.executable("gh") ~= 1 then
+    fallback()
+    return
   end
 
-  -- No API method available - use "none" sentinel to cache this result
-  api_method_cache.method = "none"
-  api_method_cache.checked_at = now
-  return nil
+  vim.system({ "gh", "auth", "status" }, { text = true, timeout = 10000 }, function(obj)
+    vim.schedule(function()
+      if obj.code == 0 then
+        finish("gh")
+      else
+        fallback()
+      end
+    end)
+  end)
+end
+
+-- Non-blocking accessor for the GitHub API method.
+-- Returns (method, known): the last detected method ("gh" | "curl" | nil) and whether detection
+-- has completed at least once. Kicks off a background (re)detection when the cache is stale.
+function M.get_github_api_method()
+  if not cache_is_fresh() then
+    M.detect_github_api_method(function() end)
+  end
+  return from_sentinel(api_method_cache.method), api_method_cache.method ~= nil
 end
 
 -- Clear the API method cache (useful after auth changes)
@@ -113,16 +146,6 @@ function M.check()
         "Try running 'gh auth status' to diagnose",
       })
     end
-  end
-
-  local timeout_utility = "timeout"
-  if vim.fn.executable(timeout_utility) == 1 then
-    health.ok(timeout_utility .. " command available")
-  else
-    health.warn(timeout_utility .. " command not found", {
-      "Git operations may hang without timeout protection",
-      "Install coreutils or equivalent to get the timeout command",
-    })
   end
 
   local nvim_version = vim.version()

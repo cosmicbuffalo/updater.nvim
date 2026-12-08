@@ -257,3 +257,89 @@ describe("update safety", function()
     end)
   end)
 end)
+
+describe("git output parsing and helpers", function()
+  local repos
+
+  before_each(function()
+    repos = setup_repos()
+    Config._reset(make_config(repos.work))
+  end)
+
+  after_each(function()
+    Config._reset(nil)
+    test_helpers.cleanup_temp_dir(repos.root)
+  end)
+
+  it("parses commit subjects containing '|'", function()
+    write(repos.work .. "/a.lua", "a\n")
+    sh(repos.work, "git add . && git commit -qm 'fix: a | b' && git tag v1.0.0")
+    local info = wait_result(function(cb)
+      Git.get_tag_commit_info("v1.0.0", cb)
+    end)
+    assert.equals("fix: a | b", info.message)
+    assert.equals("t", info.author)
+  end)
+
+  it("keeps tag descriptions containing '|' (e.g. markdown tables)", function()
+    sh(repos.work, "git tag -a v1.0.0 -m 'Title' -m '| col | val |' -m 'after table'")
+    local details = wait_result(function(cb)
+      Git.get_release_details("v1.0.0", nil, cb)
+    end)
+    assert.equals("Title", details.title)
+    assert.truthy(details.description:match("| col | val |", 1, true))
+    assert.truthy(details.description:match("after table"))
+  end)
+
+  it("checks branch membership exactly, not by substring", function()
+    sh(repos.work, "git checkout -q -b main-old")
+    write(repos.work .. "/old.lua", "old\n")
+    sh(repos.work, "git add . && git commit -qm old && git checkout -q main")
+    local old_hash = sh(repos.work, "git rev-parse --short main-old")
+    local main_hash = sh(repos.work, "git rev-parse --short main")
+
+    local result = wait_result(function(cb)
+      Git.are_commits_in_branch({ { hash = old_hash }, { hash = main_hash } }, "main", cb)
+    end)
+    assert.is_false(result[old_hash])
+    assert.is_true(result[main_hash])
+  end)
+end)
+
+describe("release header highlighting", function()
+  it("highlights a dotted current tag", function()
+    local UI = require("updater.ui")
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "", "  Branch: HEAD [v1.2.0]" })
+    local ns = vim.api.nvim_create_namespace("updater_test_header")
+
+    UI._highlight_release_header(buf, ns, { current_tag = "v1.2.0" })
+
+    local found = false
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true })) do
+      local line = vim.api.nvim_buf_get_lines(buf, mark[2], mark[2] + 1, false)[1]
+      if mark[4].hl_group == "FloatTitle" and line:sub(mark[3] + 1, mark[4].end_col) == "v1.2.0" then
+        found = true
+      end
+    end
+    vim.api.nvim_buf_delete(buf, { force = true })
+    assert.is_true(found)
+  end)
+end)
+
+describe("health GitHub API detection", function()
+  local Health = require("updater.health")
+
+  it("detects asynchronously and the sync accessor returns the cached result", function()
+    Health.clear_api_cache()
+    -- Must return immediately (it never blocks on `gh auth status`); whether the result is already
+    -- known depends on whether gh is installed (without gh, detection completes synchronously).
+    local _, known = Health.get_github_api_method()
+    assert.is_boolean(known)
+
+    local detected = wait_result(Health.detect_github_api_method)
+    local cached, now_known = Health.get_github_api_method()
+    assert.is_true(now_known)
+    assert.equals(detected, cached)
+  end)
+end)

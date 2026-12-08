@@ -766,8 +766,18 @@ function M.generate_loading_state(state, config)
   return lines
 end
 
+-- col_end of -1 means "to end of line" (same convention as the deprecated nvim_buf_add_highlight)
 local function add_highlight(buffer, ns_id, hl_group, line, col_start, col_end)
-  vim.api.nvim_buf_add_highlight(buffer, ns_id, hl_group, line, col_start, col_end)
+  local text = vim.api.nvim_buf_get_lines(buffer, line, line + 1, false)[1]
+  if not text then
+    return
+  end
+  local end_col = (col_end == -1 or col_end > #text) and #text or col_end
+  vim.api.nvim_buf_set_extmark(buffer, ns_id, line, math.min(col_start, #text), {
+    end_col = end_col,
+    hl_group = hl_group,
+    strict = false,
+  })
 end
 
 local function highlight_header(buffer, ns_id, state)
@@ -1004,7 +1014,7 @@ local function highlight_release_header(buffer, ns_id, state)
     local line_content = line[1]
     -- Check if current_tag is in the line
     if state.current_tag then
-      local tag_start = line_content:find(vim.pesc(state.current_tag), 1, true)
+      local tag_start = line_content:find(state.current_tag, 1, true)
       if tag_start then
         -- Highlight everything before tag in Directory
         add_highlight(buffer, ns_id, "Directory", 1, 2, tag_start - 1)
@@ -1372,6 +1382,9 @@ function M.highlight_previous_releases(buffer, ns_id, state)
     add_highlight(buffer, ns_id, "Comment", current_line, 4, -1)
   end
 end
+
+-- Exposed for testing
+M._highlight_release_header = highlight_release_header
 
 function M.apply_release_highlighting(
   state,

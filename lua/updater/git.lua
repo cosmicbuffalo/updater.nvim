@@ -69,8 +69,13 @@ function M.execute_command(cmd, opts)
   end)
 end
 
+-- Field separator for git --format output. ASCII unit separator (0x1f) cannot appear in commit
+-- subjects or tag messages in practice, unlike "|" (common in markdown tables / subjects).
+local FIELD_SEP = "\31"
+local LOG_FORMAT = '--format=format:"%h%x1f%s%x1f%an%x1f%ar"'
+
 local function parse_commit_line(line)
-  local parts = vim.split(line, "|", { plain = true })
+  local parts = vim.split(line, FIELD_SEP, { plain = true })
   if #parts < 4 then
     return nil
   end
@@ -163,7 +168,12 @@ function M.get_ahead_behind_count(branch, callback)
 end
 
 local function is_commit_in_branch(commit_hash, branch, callback)
-  M.execute_command("git branch --contains " .. commit_hash .. " | grep -q " .. branch .. " && echo yes || echo no", {
+  local cmd = "git merge-base --is-ancestor "
+    .. vim.fn.shellescape(commit_hash)
+    .. " "
+    .. vim.fn.shellescape(branch)
+    .. " && echo yes || echo no"
+  M.execute_command(cmd, {
     timeout_key = "status",
     operation_name = "Git branch check",
     callback = function(result, err)
@@ -175,7 +185,7 @@ end
 function M.get_commit_log(current_branch, ahead_count, behind_count, callback)
   local config = Config.get()
   local main = config.main_branch
-  local log_format = string.format('--format=format:"%%h|%%s|%%an|%%ar" -n %d', config.log_count)
+  local log_format = string.format("%s -n %d", LOG_FORMAT, config.log_count)
   local git_cmd
   local log_type
 
@@ -216,12 +226,7 @@ function M.get_remote_commits_not_in_local(current_branch, callback)
   local main = config.main_branch
   local compare_with = "origin/" .. main
 
-  local git_cmd = string.format(
-    'git log -n %d --format=format:"%%h|%%s|%%an|%%ar" %s ^%s',
-    config.log_count,
-    compare_with,
-    current_branch
-  )
+  local git_cmd = string.format("git log -n %d %s %s ^%s", config.log_count, LOG_FORMAT, compare_with, current_branch)
 
   M.execute_command(git_cmd, {
     timeout_key = "log",
@@ -806,6 +811,38 @@ function M.get_commits_since_tag(tag, callback)
   })
 end
 
+-- Natural comparison of prerelease identifiers: digit runs compare numerically, so
+-- "rc10" > "rc9" and "beta.11" > "beta.2". Returns 1, -1 or 0.
+local function compare_prerelease(a, b)
+  local function chunks(str)
+    local out = {}
+    for digits, text in str:gmatch("(%d*)(%D*)") do
+      if digits ~= "" then
+        table.insert(out, tonumber(digits))
+      end
+      if text ~= "" then
+        table.insert(out, text)
+      end
+    end
+    return out
+  end
+  local ca, cb = chunks(a), chunks(b)
+  for i = 1, math.max(#ca, #cb) do
+    local x, y = ca[i], cb[i]
+    if x == nil then
+      return -1
+    elseif y == nil then
+      return 1
+    elseif type(x) ~= type(y) then
+      -- Numeric identifiers sort before alphanumeric ones (as in semver)
+      return type(x) == "number" and -1 or 1
+    elseif x ~= y then
+      return x > y and 1 or -1
+    end
+  end
+  return 0
+end
+
 -- Compare two version tags to see if remote is newer
 -- Returns: 1 if tag1 > tag2, -1 if tag1 < tag2, 0 if equal
 function M.compare_version_tags(tag1, tag2)
@@ -853,12 +890,7 @@ function M.compare_version_tags(tag1, tag2)
   elseif pre1 ~= "" and pre2 == "" then
     return -1 -- Prerelease < no prerelease
   elseif pre1 ~= pre2 then
-    -- Simple string comparison for prerelease (works for pre1/pre2/etc)
-    if pre1 > pre2 then
-      return 1
-    elseif pre1 < pre2 then
-      return -1
-    end
+    return compare_prerelease(pre1, pre2)
   end
 
   return 0
@@ -871,8 +903,7 @@ function M.get_commits_since_tag_list(tag, callback)
     return
   end
 
-  local log_format = '--format=format:"%h|%s|%an|%ar"'
-  M.execute_command("git log " .. log_format .. " " .. vim.fn.shellescape(tag) .. "..HEAD", {
+  M.execute_command("git log " .. LOG_FORMAT .. " " .. vim.fn.shellescape(tag) .. "..HEAD", {
     timeout_key = "log",
     operation_name = "Git commits since tag",
     callback = function(result, err)
@@ -884,7 +915,7 @@ function M.get_commits_since_tag_list(tag, callback)
       local commits = {}
       if result then
         for line in result:gmatch("[^\r\n]+") do
-          local parts = vim.split(line, "|", { plain = true })
+          local parts = vim.split(line, FIELD_SEP, { plain = true })
           if #parts >= 4 then
             table.insert(commits, {
               hash = vim.trim(parts[1] or ""),
@@ -907,8 +938,7 @@ function M.get_tag_commit_info(tag, callback)
     return
   end
 
-  local log_format = '--format=format:"%h|%s|%an|%ar"'
-  M.execute_command("git log " .. log_format .. " -1 " .. vim.fn.shellescape(tag), {
+  M.execute_command("git log " .. LOG_FORMAT .. " -1 " .. vim.fn.shellescape(tag), {
     timeout_key = "log",
     operation_name = "Git tag commit",
     callback = function(result, err)
@@ -918,7 +948,7 @@ function M.get_tag_commit_info(tag, callback)
       end
 
       if result then
-        local parts = vim.split(result, "|", { plain = true })
+        local parts = vim.split(result, FIELD_SEP, { plain = true })
         if #parts >= 4 then
           callback({
             hash = vim.trim(parts[1] or ""),
@@ -1106,12 +1136,12 @@ function M.get_release_details(tag, prev_tag, callback)
   })
 
   -- 3. Get tag message (title and description)
-  M.execute_command("git tag -l --format='%(contents:subject)|%(contents:body)' " .. vim.fn.shellescape(tag), {
+  M.execute_command("git tag -l --format='%(contents:subject)%1f%(contents:body)' " .. vim.fn.shellescape(tag), {
     timeout_key = "tag",
     operation_name = "Git tag message",
     callback = function(result, _)
       if result then
-        local parts = vim.split(result, "|", { plain = true })
+        local parts = vim.split(result, FIELD_SEP, { plain = true })
         details.title = vim.trim(parts[1] or "")
         details.description = vim.trim(parts[2] or "")
         -- Clean up empty values
