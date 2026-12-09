@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v2.1.0] - 2026-12-09
+
 ### Fixed
 - **Version switch safety check**: Uncommitted changes are now detected reliably before switching versions. Previously, the first changed file could be missed, which let a checkout run over local edits
 - **False update notifications in versioned releases mode**: `:UpdaterCheck`, the startup check, and periodic checks now report updates only when a newer release exists, not when `origin/main` has unreleased commits
@@ -29,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deprecated
 - `timeout_utility` is ignored (timeouts are enforced by `vim.system`). The `timeout` command health check was removed
+
+### Internal
+- CI lints with selene through `cosmicbuffalo/selene-action` (the previous action was removed from GitHub)
 
 ## [v2.0.0] - 2026-02-09
 
