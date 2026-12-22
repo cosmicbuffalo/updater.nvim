@@ -94,6 +94,50 @@ describe("update safety", function()
     _G.test_helpers.cleanup_temp_dir(repos.root)
   end)
 
+  describe("single-branch clone of a tag", function()
+    local clone
+
+    before_each(function()
+      sh(repos.work, "git tag v1.0.0 && git push -q origin v1.0.0")
+      sh(repos.root, "git clone -q --branch v1.0.0 --single-branch origin.git single")
+      clone = repos.root .. "/single"
+      sh(clone, "git config user.email t@t && git config user.name t && git config commit.gpgsign false")
+      write(repos.other .. "/init.lua", "two\n")
+      sh(repos.other, "git commit -qam two && git push -q origin main")
+      Config._reset(make_config(clone))
+    end)
+
+    it("detects that origin/main is ahead", function()
+      local status = wait_result(Git.get_repo_status)
+      assert.is_false(status.error)
+      assert.equals(1, status.behind)
+      assert.is_false(status.up_to_date)
+    end)
+
+    it("updates to origin/main", function()
+      local success, message = wait_result(Git.update_repo)
+      assert.is_true(success, message)
+      assert.equals("two\n", read(clone .. "/init.lua"))
+    end)
+
+    it("still succeeds in versioned mode when origin has no main_branch", function()
+      Config._reset(make_config(clone, { main_branch = "missing", versioned_releases_only = true }))
+      local status = wait_result(Git.get_repo_status)
+      assert.is_false(status.error)
+    end)
+  end)
+
+  it("reports an error when the comparison with origin/main fails", function()
+    local original = Git.get_ahead_behind_count
+    Git.get_ahead_behind_count = function(_, callback)
+      callback(0, 0, "unknown revision")
+    end
+    local ok, status = pcall(wait_result, Git.get_repo_status)
+    Git.get_ahead_behind_count = original
+    assert.is_true(ok, status)
+    assert.is_true(status.error)
+  end)
+
   describe("has_uncommitted_changes", function()
     it("detects a worktree-only modification listed first (' M file')", function()
       write(repos.work .. "/init.lua", "changed\n")

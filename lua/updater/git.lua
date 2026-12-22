@@ -242,11 +242,23 @@ function M.get_remote_commits_not_in_local(current_branch, callback)
   })
 end
 
+-- Name the tracking ref explicitly instead of relying on the clone's fetch refspec: clones made
+-- with `--single-branch` don't map main to origin/main, so a plain fetch never creates it.
+local function main_branch_refspec(config)
+  local main = config.main_branch
+  return vim.fn.shellescape("+refs/heads/" .. main .. ":refs/remotes/origin/" .. main)
+end
+
 function M.get_repo_status(callback)
   local config = Config.get()
+  -- Versioned mode only needs tags, so it must keep working when origin has no main_branch.
+  local fetch_cmd = "git fetch --tags"
+  if not config.versioned_releases_only then
+    fetch_cmd = fetch_cmd .. " origin " .. main_branch_refspec(config)
+  end
   -- --tags also fetches tags not reachable from fetched branches, so release checks that follow
   -- can list tags without a second network round-trip (see get_version_tags opts.fetch).
-  M.execute_command("git fetch --tags", {
+  M.execute_command(fetch_cmd, {
     timeout_key = "fetch",
     operation_name = "Git fetch operation",
     callback = function(_, fetch_err)
@@ -256,7 +268,13 @@ function M.get_repo_status(callback)
       end
 
       get_current_branch(function(branch, _)
-        M.get_ahead_behind_count(branch, function(ahead, behind, _)
+        M.get_ahead_behind_count(branch, function(ahead, behind, count_err)
+          -- A failed comparison yields 0/0, which would otherwise be reported as up to date
+          if count_err and not config.versioned_releases_only then
+            callback({ error = true })
+            return
+          end
+
           callback({
             branch = branch,
             ahead = ahead,
@@ -328,7 +346,7 @@ local function fetch_updates_async(callback)
   local repo_path = config.repo_path
   local cd_cmd = "cd " .. vim.fn.shellescape(repo_path) .. " && "
 
-  execute_command_async(cd_cmd .. "git fetch origin " .. config.main_branch, "fetch", function(_, fetch_err)
+  execute_command_async(cd_cmd .. "git fetch origin " .. main_branch_refspec(config), "fetch", function(_, fetch_err)
     if fetch_err then
       local error_msg
       if fetch_err:match("timed out") then
