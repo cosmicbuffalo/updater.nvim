@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Single-branch clones**: Update checks and updates now work in repos cloned with `--single-branch`, including clones of a tag. Previously `origin/main` was never created, so checks reported no updates and updates failed
+- **Failed checks reported as up to date**: If the current branch can't be compared with `origin/main` (including when there is no `origin` remote), the check now reports an error instead of "up to date"
+
 ## [v2.1.0] - 2026-12-09
 
 ### Fixed

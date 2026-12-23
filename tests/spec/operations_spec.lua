@@ -10,11 +10,11 @@ describe("operations module", function()
     test_dir = vim.fn.tempname()
     vim.fn.mkdir(test_dir, "p")
 
-    -- Initialize a git repo
+    -- Initialize a git repo that is its own origin, so origin/main can be fetched
     vim.fn.system(
       "cd "
         .. vim.fn.shellescape(test_dir)
-        .. " && git init && git config user.email 'test@test.com' && git config user.name 'Test' && touch test.txt && git add . && git commit -m 'Initial commit'"
+        .. " && git init -b main && git config user.email 'test@test.com' && git config user.name 'Test' && touch test.txt && git add . && git commit -m 'Initial commit' && git remote add origin ."
     )
 
     Config._reset({
